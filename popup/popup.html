@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FUFLEX FE Downloader</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="brand">
+        <img src="../icons/icon48.png" alt="FUFLEX FE Downloader" class="brand-icon" />
+        <div class="brand-text">
+          <h1>FUFLEX FE Downloader</h1>
+          <span class="subtitle">Trích xuất ảnh đề thi nhanh chóng</span>
+        </div>
+      </div>
+      <span id="statusBadge" class="badge badge-idle">Đang kiểm tra</span>
+    </header>
+
+    <main class="main">
+      <!-- Thông báo khi không ở đúng trang ảnh đề thi -->
+      <section id="inactiveNotice" class="notice notice-info hidden">
+        <div class="notice-title">Chưa đúng trang ảnh đề thi</div>
+        <p class="notice-desc">
+          Extension chỉ kích hoạt trên URL có dạng:
+          <code>https://www.fuflex.site/exams/*/images*</code>
+        </p>
+      </section>
+
+      <!-- Cảnh báo chế độ cuộn dọc hoặc lỗi nhẹ -->
+      <section id="warningNotice" class="notice notice-warn hidden">
+        <div class="notice-title">Lưu ý chế độ hiển thị</div>
+        <p id="warningText" class="notice-desc"></p>
+      </section>
+
+      <!-- Thông tin đề thi -->
+      <section id="examCard" class="card">
+        <div class="info-row">
+          <span class="info-label">Tên đề thi</span>
+          <span id="examTitle" class="info-value" title="">—</span>
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="info-row">
+          <span class="info-label">Trạng thái ảnh</span>
+          <div class="count-group">
+            <span id="imageCount" class="count-pill">Tìm thấy 0/0 ảnh</span>
+            <button id="rescanBtn" class="icon-btn" type="button" title="Quét lại toàn bộ ảnh">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                <polyline points="21 3 21 9 15 9" />
+              </svg>
+              <span>Quét lại</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Thanh tiến trình real-time -->
+      <section id="progressSection" class="card progress-card">
+        <div class="progress-header">
+          <span id="progressStatus" class="progress-status">Đang khởi tạo...</span>
+          <span id="progressPercent" class="progress-percent">0%</span>
+        </div>
+        <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div id="progressBar" class="progress-fill"></div>
+        </div>
+        <p id="progressDetail" class="progress-detail hidden"></p>
+      </section>
+
+      <!-- Nút hành động -->
+      <section class="actions">
+        <button id="downloadZipBtn" class="btn btn-secondary" type="button" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="7 10 12 15 17 10" />
+            <line x1="12" y1="15" x2="12" y2="3" />
+          </svg>
+          <span>Tải file ZIP</span>
+        </button>
+
+        <button id="exportPdfBtn" class="btn btn-primary" type="button" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+            <polyline points="14 2 14 8 20 8" />
+            <line x1="12" y1="18" x2="12" y2="12" />
+            <polyline points="9 15 12 18 15 15" />
+          </svg>
+          <span>Xuất PDF</span>
+        </button>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>Dành riêng cho FUFLEX Exam Images</span>
+      <span class="dot">•</span>
+      <span>MV3 Offline Bundle</span>
+    </footer>
+  </div>
+
+  <script src="../libs/jszip.min.js"></script>
+  <script src="../libs/jspdf.umd.min.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

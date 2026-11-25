@@ -1,0 +1,502 @@
+(() => {
+  const EXAM_URL_REGEX = /^https:\/\/www\.fuflex\.site\/exams\/[^/]+\/images(?:[/?#].*)?$/i;
+  const FETCH_CONCURRENCY = 4;
+
+  const els = {
+    statusBadge: document.getElementById('statusBadge'),
+    inactiveNotice: document.getElementById('inactiveNotice'),
+    warningNotice: document.getElementById('warningNotice'),
+    warningText: document.getElementById('warningText'),
+    examCard: document.getElementById('examCard'),
+    examTitle: document.getElementById('examTitle'),
+    imageCount: document.getElementById('imageCount'),
+    rescanBtn: document.getElementById('rescanBtn'),
+    progressSection: document.getElementById('progressSection'),
+    progressStatus: document.getElementById('progressStatus'),
+    progressPercent: document.getElementById('progressPercent'),
+    progressBar: document.getElementById('progressBar'),
+    progressTrack: document.querySelector('.progress-track'),
+    progressDetail: document.getElementById('progressDetail'),
+    downloadZipBtn: document.getElementById('downloadZipBtn'),
+    exportPdfBtn: document.getElementById('exportPdfBtn')
+  };
+
+  const state = {
+    tabId: null,
+    isExamPage: false,
+    examTitle: 'FUFLEX_Exam',
+    images: [],
+    total: 0,
+    loaded: 0,
+    isBusy: false
+  };
+
+  function setBadge(text, variant) {
+    els.statusBadge.textContent = text;
+    els.statusBadge.className = `badge ${variant}`;
+  }
+
+  function setProgress(statusText, percent, mode = 'normal', detailText = '') {
+    const safePercent = Math.max(0, Math.min(100, Math.round(percent)));
+    els.progressStatus.textContent = statusText;
+    els.progressPercent.textContent = `${safePercent}%`;
+    els.progressBar.style.width = `${safePercent}%`;
+    els.progressTrack.setAttribute('aria-valuenow', String(safePercent));
+
+    els.progressBar.classList.remove('is-done', 'is-error');
+    if (mode === 'done') els.progressBar.classList.add('is-done');
+    if (mode === 'error') els.progressBar.classList.add('is-error');
+
+    if (detailText) {
+      els.progressDetail.textContent = detailText;
+      els.progressDetail.classList.remove('hidden');
+    } else {
+      els.progressDetail.textContent = '';
+      els.progressDetail.classList.add('hidden');
+    }
+  }
+
+  function setWarning(message) {
+    if (message) {
+      els.warningText.textContent = message;
+      els.warningNotice.classList.remove('hidden');
+    } else {
+      els.warningText.textContent = '';
+      els.warningNotice.classList.add('hidden');
+    }
+  }
+
+  function updateExamDisplay(title, loaded, total) {
+    if (title) {
+      state.examTitle = title;
+      els.examTitle.textContent = title;
+      els.examTitle.title = title;
+    }
+    state.loaded = loaded;
+    state.total = total;
+    els.imageCount.textContent = `Tìm thấy ${loaded}/${total} ảnh`;
+  }
+
+  function updateButtons() {
+    const canExport = state.isExamPage && !state.isBusy && state.images.length > 0;
+    els.downloadZipBtn.disabled = !canExport;
+    els.exportPdfBtn.disabled = !canExport;
+    els.rescanBtn.disabled = !state.isExamPage || state.isBusy;
+  }
+
+  async function ensureContentScript(tabId) {
+    try {
+      const response = await chrome.tabs.sendMessage(tabId, { type: 'GET_PAGE_INFO' });
+      if (response) return response;
+    } catch {
+      // Content script chưa có (ví dụ tab mở trước khi cài extension hoặc Next.js SPA route)
+    }
+
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ['scripts/content.js']
+    });
+    return chrome.tabs.sendMessage(tabId, { type: 'GET_PAGE_INFO' });
+  }
+
+  async function runScan() {
+    if (!state.tabId || !state.isExamPage || state.isBusy) return null;
+
+    state.isBusy = true;
+    setWarning('');
+    setBadge('Đang quét', 'badge-active');
+    setProgress('Đang quét ảnh...', 8);
+    updateButtons();
+
+    try {
+      const result = await chrome.tabs.sendMessage(state.tabId, { type: 'SCAN_IMAGES' });
+      if (!result || !result.ok) {
+        throw new Error(result?.error || 'Không thể quét ảnh trên trang này.');
+      }
+
+      state.images = Array.isArray(result.images) ? result.images : [];
+      updateExamDisplay(result.title || state.examTitle, result.loaded || 0, result.total || 0);
+
+      if (result.warning) {
+        setWarning(result.warning);
+      }
+
+      if (state.images.length === 0) {
+        setBadge('Không có ảnh', 'badge-inactive');
+        setProgress('Không tìm thấy ảnh câu hỏi nào', 0, 'error');
+      } else {
+        setBadge('Sẵn sàng', 'badge-ready');
+        setProgress(
+          'Sẵn sàng xuất file',
+          100,
+          'done',
+          `Đã tải đầy đủ ${state.images.length} ảnh câu hỏi.`
+        );
+      }
+
+      return result;
+    } catch (err) {
+      setBadge('Lỗi quét', 'badge-inactive');
+      setProgress('Quét ảnh thất bại', 0, 'error', err?.message || 'Vui lòng tải lại trang và thử lại.');
+      return null;
+    } finally {
+      state.isBusy = false;
+      updateButtons();
+    }
+  }
+
+  chrome.runtime.onMessage.addListener((message, sender) => {
+    if (!message || message.type !== 'SCAN_PROGRESS') return;
+    if (sender?.tab?.id && state.tabId && sender.tab.id !== state.tabId) return;
+    if (!state.isBusy) return;
+
+    updateExamDisplay(message.title || state.examTitle, message.loaded || 0, message.total || 0);
+
+    if (message.phase === 'checking_mode') {
+      setProgress('Đang kiểm tra chế độ Cuộn dọc...', 12);
+    } else if (message.phase === 'scrolling') {
+      const pct = 15 + Math.round((message.scrollPercent || 0) * 0.65);
+      setProgress(`Đang quét ảnh... (${message.loaded || 0}/${message.total || 0})`, pct);
+    } else if (message.phase === 'loading_images') {
+      const ratio = message.total > 0 ? message.loaded / message.total : 0;
+      const pct = 80 + Math.round(ratio * 18);
+      setProgress(`Đang chờ ảnh tải xong... (${message.loaded || 0}/${message.total || 0})`, pct);
+    }
+  });
+
+  async function fetchSingleImage(imageItem) {
+    if (imageItem.src && imageItem.src.startsWith('data:image/')) {
+      const mimeMatch = imageItem.src.match(/^data:([^;]+);/i);
+      return {
+        dataUrl: imageItem.src,
+        mimeType: mimeMatch ? mimeMatch[1].toLowerCase() : 'image/png'
+      };
+    }
+
+    const bgResponse = await chrome.runtime.sendMessage({
+      type: 'FETCH_IMAGE',
+      url: imageItem.src
+    });
+
+    if (bgResponse && bgResponse.ok && bgResponse.dataUrl) {
+      return {
+        dataUrl: bgResponse.dataUrl,
+        mimeType: bgResponse.mimeType || 'image/png'
+      };
+    }
+
+    // Fallback: thử lấy trực tiếp từ DOM qua content script nếu background fetch bị chặn
+    const domResponse = await chrome.tabs.sendMessage(state.tabId, {
+      type: 'CAPTURE_IMAGE_FROM_DOM',
+      index: imageItem.index
+    });
+
+    if (domResponse && domResponse.ok && domResponse.dataUrl) {
+      return {
+        dataUrl: domResponse.dataUrl,
+        mimeType: domResponse.mimeType || 'image/png'
+      };
+    }
+
+    throw new Error(bgResponse?.error || domResponse?.error || `Không tải được ảnh câu ${imageItem.index}`);
+  }
+
+  async function fetchAllImagesWithProgress(images) {
+    const total = images.length;
+    const results = new Array(total);
+    let nextIndex = 0;
+    let completed = 0;
+    let failedCount = 0;
+
+    async function worker() {
+      while (true) {
+        const current = nextIndex;
+        nextIndex += 1;
+        if (current >= total) break;
+
+        const item = images[current];
+        try {
+          const data = await fetchSingleImage(item);
+          results[current] = { ok: true, item, ...data };
+        } catch (err) {
+          failedCount += 1;
+          results[current] = { ok: false, item, error: err?.message || 'Lỗi tải ảnh' };
+        }
+
+        completed += 1;
+        const pct = Math.round((completed / total) * 80);
+        setProgress(`Đang tải ${completed}/${total}...`, pct);
+      }
+    }
+
+    const poolSize = Math.min(FETCH_CONCURRENCY, total);
+    await Promise.all(Array.from({ length: poolSize }, () => worker()));
+
+    const validResults = results.filter((r) => r && r.ok);
+    if (validResults.length === 0) {
+      throw new Error('Không tải được ảnh nào. Vui lòng kiểm tra kết nối mạng hoặc tải lại trang.');
+    }
+
+    return { validResults, failedCount };
+  }
+
+  function loadHtmlImage(dataUrl) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error('Không thể giải mã dữ liệu ảnh'));
+      img.src = dataUrl;
+    });
+  }
+
+  async function convertDataUrlToPngDataUrl(dataUrl) {
+    const img = await loadHtmlImage(dataUrl);
+    const canvas = document.createElement('canvas');
+    canvas.width = img.naturalWidth;
+    canvas.height = img.naturalHeight;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    return {
+      dataUrl: canvas.toDataURL('image/png'),
+      width: img.naturalWidth,
+      height: img.naturalHeight
+    };
+  }
+
+  function extractBase64Payload(dataUrl) {
+    const commaIdx = dataUrl.indexOf(',');
+    return commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+  }
+
+  async function triggerDownload(blob, filename) {
+    const blobUrl = URL.createObjectURL(blob);
+
+    try {
+      const downloadId = await chrome.downloads.download({
+        url: blobUrl,
+        filename,
+        saveAs: false
+      });
+
+      const onChanged = (delta) => {
+        if (delta.id === downloadId && delta.state && delta.state.current !== 'in_progress') {
+          chrome.downloads.onChanged.removeListener(onChanged);
+          URL.revokeObjectURL(blobUrl);
+        }
+      };
+      chrome.downloads.onChanged.addListener(onChanged);
+      setTimeout(() => {
+        chrome.downloads.onChanged.removeListener(onChanged);
+        URL.revokeObjectURL(blobUrl);
+      }, 60000);
+    } catch {
+      const anchor = document.createElement('a');
+      anchor.href = blobUrl;
+      anchor.download = filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 15000);
+    }
+  }
+
+  async function handleExportZip() {
+    if (state.isBusy || state.images.length === 0) return;
+
+    state.isBusy = true;
+    setBadge('Đang tải ZIP', 'badge-active');
+    updateButtons();
+
+    try {
+      setProgress(`Đang tải 0/${state.images.length}...`, 2);
+      const { validResults, failedCount } = await fetchAllImagesWithProgress(state.images);
+
+      setProgress('Đang đóng gói...', 84);
+      const zip = new window.JSZip();
+      const padDigits = Math.max(2, String(validResults.length).length);
+
+      for (let i = 0; i < validResults.length; i += 1) {
+        const entry = validResults[i];
+        const fileName = `Cau_${String(i + 1).padStart(padDigits, '0')}.png`;
+
+        let pngBase64;
+        if (entry.mimeType === 'image/png') {
+          pngBase64 = extractBase64Payload(entry.dataUrl);
+        } else {
+          const converted = await convertDataUrlToPngDataUrl(entry.dataUrl);
+          pngBase64 = extractBase64Payload(converted.dataUrl);
+        }
+
+        zip.file(fileName, pngBase64, { base64: true });
+      }
+
+      const zipBlob = await zip.generateAsync(
+        {
+          type: 'blob',
+          compression: 'DEFLATE',
+          compressionOptions: { level: 6 }
+        },
+        (metadata) => {
+          const pct = 85 + Math.round((metadata.percent || 0) * 0.14);
+          setProgress('Đang đóng gói...', pct);
+        }
+      );
+
+      const outputName = `${state.examTitle}.zip`;
+      await triggerDownload(zipBlob, outputName);
+
+      setBadge('Hoàn tất', 'badge-ready');
+      const detail =
+        failedCount > 0
+          ? `Đã lưu ${outputName} (${validResults.length} ảnh, bỏ qua ${failedCount} ảnh lỗi).`
+          : `Đã lưu ${outputName} (${validResults.length} ảnh).`;
+      setProgress('Hoàn tất!', 100, 'done', detail);
+    } catch (err) {
+      setBadge('Lỗi xuất ZIP', 'badge-inactive');
+      setProgress('Xuất ZIP thất bại', 0, 'error', err?.message || 'Đã xảy ra lỗi khi tạo file ZIP.');
+    } finally {
+      state.isBusy = false;
+      updateButtons();
+    }
+  }
+
+  async function handleExportPdf() {
+    if (state.isBusy || state.images.length === 0) return;
+
+    state.isBusy = true;
+    setBadge('Đang xuất PDF', 'badge-active');
+    updateButtons();
+
+    try {
+      const { jsPDF } = window.jspdf || {};
+      if (!jsPDF) {
+        throw new Error('Không nạp được thư viện jsPDF local.');
+      }
+
+      setProgress(`Đang tải 0/${state.images.length}...`, 2);
+      const { validResults, failedCount } = await fetchAllImagesWithProgress(state.images);
+
+      setProgress('Đang đóng gói...', 82);
+
+      const MARGIN_MM = 4;
+      const TARGET_WIDTH_MM = 210;
+      const contentWidth = TARGET_WIDTH_MM - MARGIN_MM * 2;
+      let doc = null;
+
+      for (let i = 0; i < validResults.length; i += 1) {
+        const entry = validResults[i];
+        let imgDataUrl = entry.dataUrl;
+        let pdfFormat = 'PNG';
+        let widthPx = 0;
+        let heightPx = 0;
+
+        if (entry.mimeType === 'image/png' || entry.mimeType === 'image/jpeg') {
+          const img = await loadHtmlImage(entry.dataUrl);
+          widthPx = img.naturalWidth;
+          heightPx = img.naturalHeight;
+          pdfFormat = entry.mimeType === 'image/jpeg' ? 'JPEG' : 'PNG';
+        } else {
+          const converted = await convertDataUrlToPngDataUrl(entry.dataUrl);
+          imgDataUrl = converted.dataUrl;
+          widthPx = converted.width;
+          heightPx = converted.height;
+          pdfFormat = 'PNG';
+        }
+
+        const safeW = Math.max(1, widthPx);
+        const safeH = Math.max(1, heightPx);
+        const contentHeight = contentWidth * (safeH / safeW);
+        const pageWidth = TARGET_WIDTH_MM;
+        const pageHeight = Math.max(20, contentHeight + MARGIN_MM * 2);
+        const orientation = pageWidth >= pageHeight ? 'l' : 'p';
+
+        if (!doc) {
+          doc = new jsPDF({
+            orientation,
+            unit: 'mm',
+            format: [pageWidth, pageHeight],
+            compress: true
+          });
+        } else {
+          doc.addPage([pageWidth, pageHeight], orientation);
+        }
+
+        doc.addImage(
+          imgDataUrl,
+          pdfFormat,
+          MARGIN_MM,
+          MARGIN_MM,
+          contentWidth,
+          contentHeight,
+          undefined,
+          'FAST'
+        );
+
+        const pct = 82 + Math.round(((i + 1) / validResults.length) * 16);
+        setProgress('Đang đóng gói...', pct);
+
+        if (i % 3 === 2) {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+      }
+
+      const pdfBlob = doc.output('blob');
+      const outputName = `${state.examTitle}.pdf`;
+      await triggerDownload(pdfBlob, outputName);
+
+      setBadge('Hoàn tất', 'badge-ready');
+      const detail =
+        failedCount > 0
+          ? `Đã lưu ${outputName} (${validResults.length} trang, bỏ qua ${failedCount} ảnh lỗi).`
+          : `Đã lưu ${outputName} (${validResults.length} trang).`;
+      setProgress('Hoàn tất!', 100, 'done', detail);
+    } catch (err) {
+      setBadge('Lỗi xuất PDF', 'badge-inactive');
+      setProgress('Xuất PDF thất bại', 0, 'error', err?.message || 'Đã xảy ra lỗi khi tạo file PDF.');
+    } finally {
+      state.isBusy = false;
+      updateButtons();
+    }
+  }
+
+  async function init() {
+    try {
+      const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      state.tabId = activeTab?.id || null;
+      const url = activeTab?.url || '';
+      state.isExamPage = EXAM_URL_REGEX.test(url);
+
+      if (!state.isExamPage || !state.tabId) {
+        setBadge('Không khả dụng', 'badge-inactive');
+        els.inactiveNotice.classList.remove('hidden');
+        els.examCard.classList.add('hidden');
+        els.progressSection.classList.add('hidden');
+        updateButtons();
+        return;
+      }
+
+      els.inactiveNotice.classList.add('hidden');
+      els.examCard.classList.remove('hidden');
+      els.progressSection.classList.remove('hidden');
+
+      const info = await ensureContentScript(state.tabId);
+      if (info && info.isExamPage) {
+        updateExamDisplay(info.title || 'FUFLEX_Exam', info.loaded || 0, info.total || 0);
+      }
+
+      await runScan();
+    } catch (err) {
+      setBadge('Lỗi kết nối', 'badge-inactive');
+      setProgress('Không kết nối được với trang', 0, 'error', err?.message || 'Hãy tải lại tab rồi mở lại extension.');
+      updateButtons();
+    }
+  }
+
+  els.rescanBtn.addEventListener('click', () => {
+    runScan();
+  });
+  els.downloadZipBtn.addEventListener('click', handleExportZip);
+  els.exportPdfBtn.addEventListener('click', handleExportPdf);
+
+  init();
+})();

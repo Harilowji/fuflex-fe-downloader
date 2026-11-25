@@ -1,0 +1,15 @@
+.DS_Store
+Thumbs.db
+desktop.ini
+node_modules/
+*.log
+*.tmp
+*.bak
+*.swp
+*~
+.vscode/
+.idea/
+dist/
+build/
+*.crx
+*.pem
