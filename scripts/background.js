@@ -1,8 +1,6 @@
-const EXAM_IMAGES_URL_REGEX = /^https:\/\/www\.fuflex\.site\/exams\/[^/]+\/images(?:[/?#].*)?$/i;
+importScripts('./utils.js');
 
-function isMatchingExamUrl(url) {
-  return typeof url === 'string' && EXAM_IMAGES_URL_REGEX.test(url);
-}
+const { isMatchingExamUrl, isSafeHttpUrl, detectMimeType } = globalThis.__fuflexUtils;
 
 function updateTabBadge(tabId, url) {
   if (!tabId) return;
@@ -28,34 +26,6 @@ chrome.tabs.onActivated.addListener(async ({ tabId }) => {
     // Ignore tabs we cannot inspect
   }
 });
-
-function detectMimeType(bytes, headerContentType) {
-  if (bytes.length >= 8 &&
-      bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47 &&
-      bytes[4] === 0x0D && bytes[5] === 0x0A && bytes[6] === 0x1A && bytes[7] === 0x0A) {
-    return 'image/png';
-  }
-  if (bytes.length >= 3 && bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF) {
-    return 'image/jpeg';
-  }
-  if (bytes.length >= 4 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) {
-    return 'image/gif';
-  }
-  if (bytes.length >= 12 &&
-      bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
-      bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) {
-    return 'image/webp';
-  }
-  if (bytes.length >= 2 && bytes[0] === 0x42 && bytes[1] === 0x4D) {
-    return 'image/bmp';
-  }
-
-  const normalizedHeader = (headerContentType || '').split(';')[0].trim().toLowerCase();
-  if (normalizedHeader.startsWith('image/')) {
-    return normalizedHeader;
-  }
-  return 'image/png';
-}
 
 function arrayBufferToBase64(buffer) {
   const bytes = new Uint8Array(buffer);
@@ -115,7 +85,10 @@ async function fetchImageWithFallback(url) {
   };
 }
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (sender?.id && chrome.runtime?.id && sender.id !== chrome.runtime.id) {
+    return false;
+  }
   if (!message || typeof message !== 'object') {
     return false;
   }
@@ -135,6 +108,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         mimeType: mimeMatch ? mimeMatch[1].toLowerCase() : 'image/png',
         byteLength: url.length
       });
+      return false;
+    }
+
+    if (!isSafeHttpUrl(url)) {
+      sendResponse({ ok: false, error: 'Chỉ hỗ trợ URL HTTP/HTTPS hợp lệ' });
       return false;
     }
 

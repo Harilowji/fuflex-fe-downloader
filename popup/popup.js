@@ -18,7 +18,8 @@
     progressTrack: document.querySelector('.progress-track'),
     progressDetail: document.getElementById('progressDetail'),
     downloadZipBtn: document.getElementById('downloadZipBtn'),
-    exportPdfBtn: document.getElementById('exportPdfBtn')
+    exportPdfBtn: document.getElementById('exportPdfBtn'),
+    cancelBtn: document.getElementById('cancelBtn')
   };
 
   const state = {
@@ -28,7 +29,8 @@
     images: [],
     total: 0,
     loaded: 0,
-    isBusy: false
+    isBusy: false,
+    cancelRequested: false
   };
 
   function setBadge(text, variant) {
@@ -82,6 +84,10 @@
     els.downloadZipBtn.disabled = !canExport;
     els.exportPdfBtn.disabled = !canExport;
     els.rescanBtn.disabled = !state.isExamPage || state.isBusy;
+    if (els.cancelBtn) {
+      els.cancelBtn.classList.toggle('hidden', !state.isBusy);
+      els.cancelBtn.disabled = !state.isBusy || state.cancelRequested;
+    }
   }
 
   async function ensureContentScript(tabId) {
@@ -94,7 +100,7 @@
 
     await chrome.scripting.executeScript({
       target: { tabId },
-      files: ['scripts/content.js']
+      files: ['scripts/utils.js', 'scripts/content.js']
     });
     return chrome.tabs.sendMessage(tabId, { type: 'GET_PAGE_INFO' });
   }
@@ -103,6 +109,7 @@
     if (!state.tabId || !state.isExamPage || state.isBusy) return null;
 
     state.isBusy = true;
+    state.cancelRequested = false;
     setWarning('');
     setBadge('Đang quét', 'badge-active');
     setProgress('Đang quét ảnh...', 8);
@@ -209,7 +216,7 @@
     let failedCount = 0;
 
     async function worker() {
-      while (true) {
+      while (!state.cancelRequested) {
         const current = nextIndex;
         nextIndex += 1;
         if (current >= total) break;
@@ -231,6 +238,10 @@
 
     const poolSize = Math.min(FETCH_CONCURRENCY, total);
     await Promise.all(Array.from({ length: poolSize }, () => worker()));
+
+    if (state.cancelRequested) {
+      throw new Error('Đã hủy tác vụ theo yêu cầu.');
+    }
 
     const validResults = results.filter((r) => r && r.ok);
     if (validResults.length === 0) {
@@ -256,10 +267,15 @@
     canvas.height = img.naturalHeight;
     const ctx = canvas.getContext('2d');
     ctx.drawImage(img, 0, 0);
+    const pngDataUrl = canvas.toDataURL('image/png');
+    const width = img.naturalWidth;
+    const height = img.naturalHeight;
+    canvas.width = 0;
+    canvas.height = 0;
     return {
-      dataUrl: canvas.toDataURL('image/png'),
-      width: img.naturalWidth,
-      height: img.naturalHeight
+      dataUrl: pngDataUrl,
+      width,
+      height
     };
   }
 
@@ -304,6 +320,7 @@
     if (state.isBusy || state.images.length === 0) return;
 
     state.isBusy = true;
+    state.cancelRequested = false;
     setBadge('Đang tải ZIP', 'badge-active');
     updateButtons();
 
@@ -364,6 +381,7 @@
     if (state.isBusy || state.images.length === 0) return;
 
     state.isBusy = true;
+    state.cancelRequested = false;
     setBadge('Đang xuất PDF', 'badge-active');
     updateButtons();
 
@@ -497,6 +515,20 @@
   });
   els.downloadZipBtn.addEventListener('click', handleExportZip);
   els.exportPdfBtn.addEventListener('click', handleExportPdf);
+  if (els.cancelBtn) {
+    els.cancelBtn.addEventListener('click', async () => {
+      state.cancelRequested = true;
+      updateButtons();
+      setProgress('Đang hủy tác vụ...', 0);
+      if (state.tabId) {
+        try {
+          await chrome.tabs.sendMessage(state.tabId, { type: 'CANCEL_SCAN' });
+        } catch {
+          // Ignore if content script is idle
+        }
+      }
+    });
+  }
 
   init();
 })();

@@ -9,11 +9,16 @@
 
   let activeScanToken = 0;
 
+  const utils = globalThis.__fuflexUtils || {};
+
   function isExamImagesPage() {
     return EXAM_URL_REGEX.test(window.location.href);
   }
 
   function sanitizeFilename(name) {
+    if (typeof utils.sanitizeFilename === 'function') {
+      return utils.sanitizeFilename(name);
+    }
     if (!name || typeof name !== 'string') return 'FUFLEX_Exam';
     const cleaned = name
       .trim()
@@ -104,19 +109,21 @@
 
   function getQuestionImages() {
     const nodes = Array.from(document.querySelectorAll(QUESTION_IMG_SELECTOR));
-    return nodes
-      .map((img, domIndex) => {
-        const alt = (img.getAttribute('alt') || '').trim();
-        const numMatch = alt.match(/(\d+)/);
-        const questionNumber = numMatch ? parseInt(numMatch[1], 10) : null;
-        return { img, alt, domIndex, questionNumber };
-      })
-      .sort((a, b) => {
-        if (a.questionNumber !== null && b.questionNumber !== null && a.questionNumber !== b.questionNumber) {
-          return a.questionNumber - b.questionNumber;
-        }
-        return a.domIndex - b.domIndex;
-      });
+    const items = nodes.map((img, domIndex) => {
+      const alt = (img.getAttribute('alt') || '').trim();
+      const numMatch = alt.match(/(\d+)/);
+      const questionNumber = numMatch ? parseInt(numMatch[1], 10) : null;
+      return { img, alt, domIndex, questionNumber };
+    });
+    if (typeof utils.sortQuestionItems === 'function') {
+      return utils.sortQuestionItems(items);
+    }
+    return items.sort((a, b) => {
+      if (a.questionNumber !== null && b.questionNumber !== null && a.questionNumber !== b.questionNumber) {
+        return a.questionNumber - b.questionNumber;
+      }
+      return a.domIndex - b.domIndex;
+    });
   }
 
   function isImageLoaded(img) {
