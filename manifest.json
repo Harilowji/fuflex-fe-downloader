@@ -24,7 +24,7 @@
   ],
   "host_permissions": [
     "https://www.fuflex.site/*",
-    "*://*/*"
+    "https://*/*"
   ],
   "background": {
     "service_worker": "scripts/background.js"

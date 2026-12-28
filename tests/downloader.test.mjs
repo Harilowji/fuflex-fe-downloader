@@ -46,3 +46,36 @@ test('sanitizeFilename and sortQuestionItems normalize exam artifacts determinis
   ]);
   assert.deepEqual(sorted.map((x) => x.domIndex), [1, 0, 2]);
 });
+
+
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+test('sliceQuestionRange returns bounded slices and rejects inverted ranges', () => {
+  const { sliceQuestionRange } = require('../scripts/utils.js');
+  const items = [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }, { id: 5 }];
+  const ok = sliceQuestionRange(items, 2, 4);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.slice.length, 3);
+  assert.equal(ok.slice[0].id, 2);
+  assert.equal(ok.slice[2].id, 4);
+
+  const bad = sliceQuestionRange(items, 5, 2);
+  assert.equal(bad.ok, false);
+  assert.equal(bad.slice.length, 0);
+});
+
+test('manifest.json avoids plain-HTTP wildcard and popup.js has no innerHTML or alert()', () => {
+  const manifest = JSON.parse(readFileSync(resolve(ROOT, 'manifest.json'), 'utf8'));
+  assert.equal(manifest.manifest_version, 3);
+  assert.equal(manifest.host_permissions.includes('*://*/*'), false);
+  assert.equal(existsSync(resolve(ROOT, manifest.action.default_popup)), true);
+  assert.equal(existsSync(resolve(ROOT, manifest.background.service_worker)), true);
+
+  const popupJs = readFileSync(resolve(ROOT, 'popup/popup.js'), 'utf8');
+  assert.equal(/\binnerHTML\b/.test(popupJs), false);
+  assert.equal(/\balert\s*\(/.test(popupJs), false);
+});

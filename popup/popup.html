@@ -57,6 +57,26 @@
             </button>
           </div>
         </div>
+
+        <div class="divider"></div>
+
+        <div class="export-options">
+          <div class="option-field">
+            <label for="customFilenameInput" class="info-label">Tên file xuất</label>
+            <input id="customFilenameInput" class="text-input" type="text" maxlength="120" placeholder="FUFLEX_Exam" autocomplete="off" />
+          </div>
+          <div class="range-grid">
+            <div class="option-field">
+              <label for="rangeStartInput" class="info-label">Từ câu</label>
+              <input id="rangeStartInput" class="text-input" type="number" min="1" value="1" />
+            </div>
+            <div class="option-field">
+              <label for="rangeEndInput" class="info-label">Đến câu</label>
+              <input id="rangeEndInput" class="text-input" type="number" min="1" value="1" />
+            </div>
+          </div>
+          <div id="rangeValidationHint" class="range-hint" role="status" aria-live="polite"></div>
+        </div>
       </section>
 
       <!-- Thanh tiến trình real-time -->
@@ -105,6 +125,7 @@
     </footer>
   </div>
 
+  <script src="../scripts/utils.js"></script>
   <script src="../libs/jszip.min.js"></script>
   <script src="../libs/jspdf.umd.min.js"></script>
   <script src="popup.js"></script>

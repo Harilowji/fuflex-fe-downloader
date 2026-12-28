@@ -1,5 +1,6 @@
 (() => {
-  const EXAM_URL_REGEX = /^https:\/\/www\.fuflex\.site\/exams\/[^/]+\/images(?:[/?#].*)?$/i;
+  const utils = globalThis.__fuflexUtils || {};
+  const EXAM_URL_REGEX = utils.EXAM_IMAGES_URL_REGEX || /^https:\/\/www\.fuflex\.site\/exams\/[^/]+\/images(?:[/?#].*)?$/i;
   const FETCH_CONCURRENCY = 4;
 
   const els = {
@@ -10,6 +11,10 @@
     examCard: document.getElementById('examCard'),
     examTitle: document.getElementById('examTitle'),
     imageCount: document.getElementById('imageCount'),
+    customFilenameInput: document.getElementById('customFilenameInput'),
+    rangeStartInput: document.getElementById('rangeStartInput'),
+    rangeEndInput: document.getElementById('rangeEndInput'),
+    rangeValidationHint: document.getElementById('rangeValidationHint'),
     rescanBtn: document.getElementById('rescanBtn'),
     progressSection: document.getElementById('progressSection'),
     progressStatus: document.getElementById('progressStatus'),
@@ -68,11 +73,48 @@
     }
   }
 
+  function getSelectedRange() {
+    if (typeof utils.sliceQuestionRange === 'function') {
+      return utils.sliceQuestionRange(
+        state.images,
+        els.rangeStartInput?.value,
+        els.rangeEndInput?.value
+      );
+    }
+    return { ok: true, start: 1, end: state.images.length, slice: state.images };
+  }
+
+  function getOutputBaseName() {
+    const raw = els.customFilenameInput?.value.trim() || state.examTitle;
+    return typeof utils.sanitizeFilename === 'function' ? utils.sanitizeFilename(raw) : raw || 'FUFLEX_Exam';
+  }
+
+  function updateRangeFeedback() {
+    if (!els.rangeValidationHint) return true;
+    if (state.images.length === 0) {
+      els.rangeValidationHint.textContent = '';
+      els.rangeValidationHint.classList.remove('is-error');
+      return true;
+    }
+    const res = getSelectedRange();
+    if (!res.ok) {
+      els.rangeValidationHint.textContent = `Khoảng câu không hợp lệ: Từ câu (${res.start}) > Đến câu (${res.end}).`;
+      els.rangeValidationHint.classList.add('is-error');
+      return false;
+    }
+    els.rangeValidationHint.textContent = `Sẽ xuất ${res.slice.length}/${state.images.length} ảnh (câu ${res.start}–${res.end}).`;
+    els.rangeValidationHint.classList.remove('is-error');
+    return true;
+  }
+
   function updateExamDisplay(title, loaded, total) {
     if (title) {
       state.examTitle = title;
       els.examTitle.textContent = title;
       els.examTitle.title = title;
+      if (els.customFilenameInput && !els.customFilenameInput.dataset.userEdited) {
+        els.customFilenameInput.value = title;
+      }
     }
     state.loaded = loaded;
     state.total = total;
@@ -80,7 +122,8 @@
   }
 
   function updateButtons() {
-    const canExport = state.isExamPage && !state.isBusy && state.images.length > 0;
+    const rangeValid = updateRangeFeedback();
+    const canExport = state.isExamPage && !state.isBusy && state.images.length > 0 && rangeValid;
     els.downloadZipBtn.disabled = !canExport;
     els.exportPdfBtn.disabled = !canExport;
     els.rescanBtn.disabled = !state.isExamPage || state.isBusy;
@@ -128,6 +171,12 @@
 
       state.images = Array.isArray(result.images) ? result.images : [];
       updateExamDisplay(result.title || state.examTitle, result.loaded || 0, result.total || 0);
+      if (els.rangeStartInput && els.rangeEndInput && state.images.length > 0) {
+        els.rangeStartInput.max = String(state.images.length);
+        els.rangeEndInput.max = String(state.images.length);
+        els.rangeStartInput.value = '1';
+        els.rangeEndInput.value = String(state.images.length);
+      }
 
       if (result.warning) {
         setWarning(result.warning);
@@ -158,6 +207,7 @@
   }
 
   chrome.runtime.onMessage.addListener((message, sender) => {
+    if (sender?.id && chrome.runtime?.id && sender.id !== chrome.runtime.id) return;
     if (!message || message.type !== 'SCAN_PROGRESS') return;
     if (sender?.tab?.id && state.tabId && sender.tab.id !== state.tabId) return;
     if (!state.isBusy) return;
@@ -352,6 +402,9 @@
 
   async function handleExportZip() {
     if (state.isBusy || state.images.length === 0) return;
+    const rangeRes = getSelectedRange();
+    if (!rangeRes.ok || rangeRes.slice.length === 0) return;
+    const targetImages = rangeRes.slice;
 
     state.isBusy = true;
     state.cancelRequested = false;
@@ -359,8 +412,8 @@
     updateButtons();
 
     try {
-      setProgress(`Đang tải 0/${state.images.length}...`, 2);
-      const { validResults, failedCount } = await fetchAllImagesWithProgress(state.images);
+      setProgress(`Đang tải 0/${targetImages.length}...`, 2);
+      const { validResults, failedCount } = await fetchAllImagesWithProgress(targetImages);
 
       setProgress('Đang đóng gói...', 84);
       const zip = new window.JSZip();
@@ -396,7 +449,7 @@
         }
       );
 
-      const outputName = `${state.examTitle}.zip`;
+      const outputName = `${getOutputBaseName()}.zip`;
       await triggerDownload(zipBlob, outputName);
 
       setBadge('Hoàn tất', 'badge-ready');
@@ -416,6 +469,9 @@
 
   async function handleExportPdf() {
     if (state.isBusy || state.images.length === 0) return;
+    const rangeRes = getSelectedRange();
+    if (!rangeRes.ok || rangeRes.slice.length === 0) return;
+    const targetImages = rangeRes.slice;
 
     state.isBusy = true;
     state.cancelRequested = false;
@@ -428,8 +484,8 @@
         throw new Error('Không nạp được thư viện jsPDF local.');
       }
 
-      setProgress(`Đang tải 0/${state.images.length}...`, 2);
-      const { validResults, failedCount } = await fetchAllImagesWithProgress(state.images);
+      setProgress(`Đang tải 0/${targetImages.length}...`, 2);
+      const { validResults, failedCount } = await fetchAllImagesWithProgress(targetImages);
 
       setProgress('Đang đóng gói...', 82);
 
@@ -500,7 +556,7 @@
       }
 
       const pdfBlob = doc.output('blob');
-      const outputName = `${state.examTitle}.pdf`;
+      const outputName = `${getOutputBaseName()}.pdf`;
       await triggerDownload(pdfBlob, outputName);
 
       setBadge('Hoàn tất', 'badge-ready');
@@ -551,6 +607,11 @@
     }
   }
 
+  els.customFilenameInput?.addEventListener('input', () => {
+    els.customFilenameInput.dataset.userEdited = 'true';
+  });
+  els.rangeStartInput?.addEventListener('input', updateButtons);
+  els.rangeEndInput?.addEventListener('input', updateButtons);
   els.rescanBtn.addEventListener('click', () => {
     runScan();
   });

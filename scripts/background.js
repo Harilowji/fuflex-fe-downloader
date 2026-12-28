@@ -38,6 +38,7 @@ function arrayBufferToBase64(buffer) {
 }
 
 const FETCH_TIMEOUT_MS = 15000;
+const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
 
 async function fetchImageWithFallback(url) {
   const attempts = [
@@ -69,9 +70,19 @@ async function fetchImageWithFallback(url) {
         continue;
       }
 
+      const contentLength = Number(response.headers.get('content-length') || 0);
+      if (contentLength > MAX_IMAGE_BYTES) {
+        lastError = new Error('Kích thước ảnh vượt quá giới hạn 25 MB');
+        continue;
+      }
+
       const buffer = await response.arrayBuffer();
       if (!buffer || buffer.byteLength === 0) {
         lastError = new Error('Empty image response');
+        continue;
+      }
+      if (buffer.byteLength > MAX_IMAGE_BYTES) {
+        lastError = new Error('Kích thước ảnh vượt quá giới hạn 25 MB');
         continue;
       }
 

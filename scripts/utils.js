@@ -71,13 +71,34 @@
     });
   }
 
+  function sliceQuestionRange(items, startIdx, endIdx) {
+    if (!Array.isArray(items) || items.length === 0) {
+      return { ok: true, start: 0, end: 0, slice: [] };
+    }
+    const total = items.length;
+    const rawStart = parseInt(startIdx, 10);
+    const rawEnd = parseInt(endIdx, 10);
+    const start = Number.isInteger(rawStart) ? Math.max(1, Math.min(total, rawStart)) : 1;
+    const end = Number.isInteger(rawEnd) ? Math.max(1, Math.min(total, rawEnd)) : total;
+    if (Number.isInteger(rawStart) && Number.isInteger(rawEnd) && rawStart > rawEnd) {
+      return { ok: false, start: rawStart, end: rawEnd, slice: [] };
+    }
+    return {
+      ok: true,
+      start,
+      end,
+      slice: items.slice(start - 1, end)
+    };
+  }
+
   const api = {
     EXAM_IMAGES_URL_REGEX,
     isMatchingExamUrl,
     isSafeHttpUrl,
     sanitizeFilename,
     detectMimeType,
-    sortQuestionItems
+    sortQuestionItems,
+    sliceQuestionRange
   };
 
   globalThis.__fuflexUtils = api;
