@@ -15,15 +15,23 @@
     }
   }
 
+  const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+
   function sanitizeFilename(name) {
     if (!name || typeof name !== 'string') return 'FUFLEX_Exam';
-    const cleaned = name
+    let cleaned = name
       .trim()
-      .replace(/[\\/:*?"<>|\r\n\t]+/g, '_')
+      .replace(/[\x00-\x1f\\/:*?"<>|]+/g, '_')
       .replace(/\s+/g, '_')
       .replace(/_+/g, '_')
-      .replace(/^[_.\-]+|[_.\-]+$/g, '');
-    return cleaned.slice(0, 120) || 'FUFLEX_Exam';
+      .replace(/^[_.\-]+|[_.\-]+$/g, '')
+      .slice(0, 120)
+      .replace(/[_.\-]+$/g, '');
+    if (!cleaned) return 'FUFLEX_Exam';
+    if (WINDOWS_RESERVED_NAME.test(cleaned)) {
+      cleaned = `${cleaned}_exam`;
+    }
+    return cleaned;
   }
 
   function detectMimeType(bytes, headerContentType) {

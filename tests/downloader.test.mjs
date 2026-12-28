@@ -34,6 +34,9 @@ test('detectMimeType identifies PNG, JPEG, WEBP, GIF, BMP magic bytes', () => {
 
 test('sanitizeFilename and sortQuestionItems normalize exam artifacts deterministically', () => {
   assert.equal(sanitizeFilename('  CEA201: FA26 / Final?  '), 'CEA201_FA26_Final');
+  assert.equal(sanitizeFilename('CON'), 'CON_exam');
+  assert.equal(sanitizeFilename(`${'a'.repeat(119)}..b`), 'a'.repeat(119));
+  assert.equal(sanitizeFilename("Test\x00\x1fName"), 'Test_Name');
   assert.equal(sanitizeFilename(''), 'FUFLEX_Exam');
 
   const sorted = sortQuestionItems([

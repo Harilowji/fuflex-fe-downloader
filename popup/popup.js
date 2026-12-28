@@ -43,7 +43,7 @@
     els.progressStatus.textContent = statusText;
     els.progressPercent.textContent = `${safePercent}%`;
     els.progressBar.style.width = `${safePercent}%`;
-    els.progressTrack.setAttribute('aria-valuenow', String(safePercent));
+    els.progressTrack?.setAttribute('aria-valuenow', String(safePercent));
 
     els.progressBar.classList.remove('is-done', 'is-error');
     if (mode === 'done') els.progressBar.classList.add('is-done');
@@ -117,6 +117,11 @@
 
     try {
       const result = await chrome.tabs.sendMessage(state.tabId, { type: 'SCAN_IMAGES' });
+      if (result?.cancelled) {
+        setBadge('Đã hủy', 'badge-inactive');
+        setProgress('Đã hủy quét ảnh', 0);
+        return null;
+      }
       if (!result || !result.ok) {
         throw new Error(result?.error || 'Không thể quét ảnh trên trang này.');
       }
@@ -180,10 +185,16 @@
       };
     }
 
-    const bgResponse = await chrome.runtime.sendMessage({
-      type: 'FETCH_IMAGE',
-      url: imageItem.src
-    });
+    let bgResponse = null;
+    let bgError = null;
+    try {
+      bgResponse = await chrome.runtime.sendMessage({
+        type: 'FETCH_IMAGE',
+        url: imageItem.src
+      });
+    } catch (err) {
+      bgError = err;
+    }
 
     if (bgResponse && bgResponse.ok && bgResponse.dataUrl) {
       return {
@@ -205,7 +216,7 @@
       };
     }
 
-    throw new Error(bgResponse?.error || domResponse?.error || `Không tải được ảnh câu ${imageItem.index}`);
+    throw new Error(bgResponse?.error || bgError?.message || domResponse?.error || `Không tải được ảnh câu ${imageItem.index}`);
   }
 
   async function fetchAllImagesWithProgress(images) {
@@ -263,20 +274,27 @@
   async function convertDataUrlToPngDataUrl(dataUrl) {
     const img = await loadHtmlImage(dataUrl);
     const canvas = document.createElement('canvas');
-    canvas.width = img.naturalWidth;
-    canvas.height = img.naturalHeight;
-    const ctx = canvas.getContext('2d');
-    ctx.drawImage(img, 0, 0);
-    const pngDataUrl = canvas.toDataURL('image/png');
-    const width = img.naturalWidth;
-    const height = img.naturalHeight;
-    canvas.width = 0;
-    canvas.height = 0;
-    return {
-      dataUrl: pngDataUrl,
-      width,
-      height
-    };
+    try {
+      const width = img.naturalWidth;
+      const height = img.naturalHeight;
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        throw new Error('Không khởi tạo được canvas 2D');
+      }
+      ctx.drawImage(img, 0, 0);
+      const pngDataUrl = canvas.toDataURL('image/png');
+      return {
+        dataUrl: pngDataUrl,
+        width,
+        height
+      };
+    } finally {
+      canvas.width = 0;
+      canvas.height = 0;
+      img.src = '';
+    }
   }
 
   function extractBase64Payload(dataUrl) {
@@ -286,6 +304,23 @@
 
   async function triggerDownload(blob, filename) {
     const blobUrl = URL.createObjectURL(blob);
+    let cleaned = false;
+    let fallbackTimer = null;
+    let onChanged = null;
+
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      if (fallbackTimer) {
+        clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
+      if (onChanged) {
+        chrome.downloads.onChanged.removeListener(onChanged);
+        onChanged = null;
+      }
+      URL.revokeObjectURL(blobUrl);
+    };
 
     try {
       const downloadId = await chrome.downloads.download({
@@ -294,25 +329,24 @@
         saveAs: false
       });
 
-      const onChanged = (delta) => {
+      onChanged = (delta) => {
         if (delta.id === downloadId && delta.state && delta.state.current !== 'in_progress') {
-          chrome.downloads.onChanged.removeListener(onChanged);
-          URL.revokeObjectURL(blobUrl);
+          cleanup();
         }
       };
       chrome.downloads.onChanged.addListener(onChanged);
-      setTimeout(() => {
-        chrome.downloads.onChanged.removeListener(onChanged);
-        URL.revokeObjectURL(blobUrl);
-      }, 60000);
+      fallbackTimer = setTimeout(cleanup, 60000);
     } catch {
       const anchor = document.createElement('a');
-      anchor.href = blobUrl;
-      anchor.download = filename;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 15000);
+      try {
+        anchor.href = blobUrl;
+        anchor.download = filename;
+        document.body.appendChild(anchor);
+        anchor.click();
+      } finally {
+        anchor.remove();
+        fallbackTimer = setTimeout(cleanup, 15000);
+      }
     }
   }
 
@@ -333,6 +367,9 @@
       const padDigits = Math.max(2, String(validResults.length).length);
 
       for (let i = 0; i < validResults.length; i += 1) {
+        if (state.cancelRequested) {
+          throw new Error('Đã hủy tác vụ theo yêu cầu.');
+        }
         const entry = validResults[i];
         const fileName = `Cau_${String(i + 1).padStart(padDigits, '0')}.png`;
 
@@ -402,6 +439,9 @@
       let doc = null;
 
       for (let i = 0; i < validResults.length; i += 1) {
+        if (state.cancelRequested) {
+          throw new Error('Đã hủy tác vụ theo yêu cầu.');
+        }
         const entry = validResults[i];
         let imgDataUrl = entry.dataUrl;
         let pdfFormat = 'PNG';
@@ -412,6 +452,7 @@
           const img = await loadHtmlImage(entry.dataUrl);
           widthPx = img.naturalWidth;
           heightPx = img.naturalHeight;
+          img.src = '';
           pdfFormat = entry.mimeType === 'image/jpeg' ? 'JPEG' : 'PNG';
         } else {
           const converted = await convertDataUrlToPngDataUrl(entry.dataUrl);

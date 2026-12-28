@@ -37,6 +37,8 @@ function arrayBufferToBase64(buffer) {
   return btoa(parts.join(''));
 }
 
+const FETCH_TIMEOUT_MS = 15000;
+
 async function fetchImageWithFallback(url) {
   const attempts = [
     { credentials: 'include', cache: 'force-cache' },
@@ -45,9 +47,12 @@ async function fetchImageWithFallback(url) {
 
   let lastError = null;
   for (const options of attempts) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
     try {
       const response = await fetch(url, {
         ...options,
+        signal: controller.signal,
         headers: {
           Accept: 'image/avif,image/webp,image/png,image/jpeg,image/*,*/*;q=0.8'
         }
@@ -58,6 +63,12 @@ async function fetchImageWithFallback(url) {
         continue;
       }
 
+      const contentType = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      if (contentType && (contentType.startsWith('text/') || contentType === 'application/json' || contentType === 'application/xml')) {
+        lastError = new Error(`Phản hồi không phải ảnh (${contentType})`);
+        continue;
+      }
+
       const buffer = await response.arrayBuffer();
       if (!buffer || buffer.byteLength === 0) {
         lastError = new Error('Empty image response');
@@ -65,7 +76,7 @@ async function fetchImageWithFallback(url) {
       }
 
       const bytes = new Uint8Array(buffer);
-      const mimeType = detectMimeType(bytes, response.headers.get('content-type'));
+      const mimeType = detectMimeType(bytes, contentType);
       const base64 = arrayBufferToBase64(buffer);
 
       return {
@@ -75,7 +86,9 @@ async function fetchImageWithFallback(url) {
         byteLength: buffer.byteLength
       };
     } catch (err) {
-      lastError = err;
+      lastError = err?.name === 'AbortError' ? new Error('Hết thời gian tải ảnh') : err;
+    } finally {
+      clearTimeout(timeoutId);
     }
   }
 

@@ -20,13 +20,19 @@
       return utils.sanitizeFilename(name);
     }
     if (!name || typeof name !== 'string') return 'FUFLEX_Exam';
-    const cleaned = name
+    let cleaned = name
       .trim()
-      .replace(/[\\/:*?"<>|\r\n\t]+/g, '_')
+      .replace(/[\x00-\x1f\\/:*?"<>|]+/g, '_')
       .replace(/\s+/g, '_')
       .replace(/_+/g, '_')
-      .replace(/^[_.\-]+|[_.\-]+$/g, '');
-    return cleaned.slice(0, 120) || 'FUFLEX_Exam';
+      .replace(/^[_.\-]+|[_.\-]+$/g, '')
+      .slice(0, 120)
+      .replace(/[_.\-]+$/g, '');
+    if (!cleaned) return 'FUFLEX_Exam';
+    if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(cleaned)) {
+      cleaned = `${cleaned}_exam`;
+    }
+    return cleaned;
   }
 
   function isElementVisible(el) {
@@ -351,6 +357,9 @@
 
   async function blobUrlToDataUrl(blobUrl) {
     const response = await fetch(blobUrl);
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
     const blob = await response.blob();
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -513,7 +522,8 @@
     if (src.startsWith('blob:')) {
       try {
         const dataUrl = await blobUrlToDataUrl(src);
-        return { ok: true, dataUrl, mimeType: 'image/png' };
+        const mimeMatch = typeof dataUrl === 'string' && dataUrl.match(/^data:([^;]+);/i);
+        return { ok: true, dataUrl, mimeType: mimeMatch ? mimeMatch[1].toLowerCase() : 'image/png' };
       } catch (err) {
         return { ok: false, error: err?.message || 'Lỗi đọc blob URL' };
       }
@@ -523,28 +533,36 @@
       const response = await fetch(src, { credentials: 'include' });
       if (response.ok) {
         const blob = await response.blob();
-        const dataUrl = await new Promise((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onloadend = () => resolve(reader.result);
-          reader.onerror = () => reject(new Error('FileReader error'));
-          reader.readAsDataURL(blob);
-        });
-        return { ok: true, dataUrl, mimeType: blob.type || 'image/png' };
+        if (!blob.type || blob.type.startsWith('image/')) {
+          const dataUrl = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onloadend = () => resolve(reader.result);
+            reader.onerror = () => reject(new Error('FileReader error'));
+            reader.readAsDataURL(blob);
+          });
+          return { ok: true, dataUrl, mimeType: blob.type || 'image/png' };
+        }
       }
     } catch {
       // Fallback sang canvas bên dưới
     }
 
+    const canvas = document.createElement('canvas');
     try {
-      const canvas = document.createElement('canvas');
       canvas.width = target.img.naturalWidth;
       canvas.height = target.img.naturalHeight;
       const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        return { ok: false, error: 'Không khởi tạo được canvas 2D' };
+      }
       ctx.drawImage(target.img, 0, 0);
       const dataUrl = canvas.toDataURL('image/png');
       return { ok: true, dataUrl, mimeType: 'image/png' };
     } catch (err) {
       return { ok: false, error: err?.message || 'Canvas bị chặn CORS' };
+    } finally {
+      canvas.width = 0;
+      canvas.height = 0;
     }
   }
 
