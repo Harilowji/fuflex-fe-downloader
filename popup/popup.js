@@ -1,7 +1,16 @@
 (() => {
   const utils = globalThis.__fuflexUtils || {};
-  const EXAM_URL_REGEX = utils.EXAM_IMAGES_URL_REGEX || /^https:\/\/www\.fuflex\.site\/exams\/[^/]+\/images(?:[/?#].*)?$/i;
-  const FETCH_CONCURRENCY = 4;
+  const EXAM_URL_REGEX = utils.EXAM_IMAGES_URL_REGEX;
+  const BATCH_SIZE = 4;
+  const PREFS_STORAGE_KEY = 'fuflex_fe_export_prefs_v1';
+  const VALID_PDF_LAYOUTS = new Set(['1up', '2up-a4', '4up-a4']);
+  const VALID_IMAGE_FORMATS = new Set(['png', 'jpeg']);
+  const A4_WIDTH_MM = 210;
+  const A4_HEIGHT_MM = 297;
+  const PDF_GRID_CONFIGS = {
+    '2up-a4': { cols: 1, rows: 2, margin: 8, gap: 8, labelHeight: 5, padding: 1.5, fontSize: 9 },
+    '4up-a4': { cols: 2, rows: 2, margin: 8, gap: 6, labelHeight: 4.5, padding: 1.5, fontSize: 8 }
+  };
 
   const els = {
     statusBadge: document.getElementById('statusBadge'),
@@ -15,6 +24,8 @@
     rangeStartInput: document.getElementById('rangeStartInput'),
     rangeEndInput: document.getElementById('rangeEndInput'),
     rangeValidationHint: document.getElementById('rangeValidationHint'),
+    pdfLayoutSelect: document.getElementById('pdfLayoutSelect'),
+    imageFormatSelect: document.getElementById('imageFormatSelect'),
     rescanBtn: document.getElementById('rescanBtn'),
     progressSection: document.getElementById('progressSection'),
     progressStatus: document.getElementById('progressStatus'),
@@ -121,12 +132,54 @@
     els.imageCount.textContent = `Tìm thấy ${loaded}/${total} ảnh`;
   }
 
+  function getPdfLayout() {
+    const val = els.pdfLayoutSelect?.value;
+    return VALID_PDF_LAYOUTS.has(val) ? val : '1up';
+  }
+
+  function getImageFormat() {
+    const val = els.imageFormatSelect?.value;
+    return VALID_IMAGE_FORMATS.has(val) ? val : 'png';
+  }
+
+  function loadExportPrefs() {
+    try {
+      const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (els.pdfLayoutSelect && VALID_PDF_LAYOUTS.has(parsed?.pdfLayout)) {
+        els.pdfLayoutSelect.value = parsed.pdfLayout;
+      }
+      if (els.imageFormatSelect && VALID_IMAGE_FORMATS.has(parsed?.imageFormat)) {
+        els.imageFormatSelect.value = parsed.imageFormat;
+      }
+    } catch {
+      // Ignore storage read/parse errors
+    }
+  }
+
+  function saveExportPrefs() {
+    try {
+      window.localStorage.setItem(
+        PREFS_STORAGE_KEY,
+        JSON.stringify({
+          pdfLayout: getPdfLayout(),
+          imageFormat: getImageFormat()
+        })
+      );
+    } catch {
+      // Ignore storage quota/access errors
+    }
+  }
+
   function updateButtons() {
     const rangeValid = updateRangeFeedback();
     const canExport = state.isExamPage && !state.isBusy && state.images.length > 0 && rangeValid;
     els.downloadZipBtn.disabled = !canExport;
     els.exportPdfBtn.disabled = !canExport;
     els.rescanBtn.disabled = !state.isExamPage || state.isBusy;
+    if (els.pdfLayoutSelect) els.pdfLayoutSelect.disabled = state.isBusy;
+    if (els.imageFormatSelect) els.imageFormatSelect.disabled = state.isBusy;
     if (els.cancelBtn) {
       els.cancelBtn.classList.toggle('hidden', !state.isBusy);
       els.cancelBtn.disabled = !state.isBusy || state.cancelRequested;
@@ -269,47 +322,24 @@
     throw new Error(bgResponse?.error || bgError?.message || domResponse?.error || `Không tải được ảnh câu ${imageItem.index}`);
   }
 
-  async function fetchAllImagesWithProgress(images) {
-    const total = images.length;
-    const results = new Array(total);
-    let nextIndex = 0;
-    let completed = 0;
-    let failedCount = 0;
-
-    async function worker() {
-      while (!state.cancelRequested) {
-        const current = nextIndex;
-        nextIndex += 1;
-        if (current >= total) break;
-
-        const item = images[current];
+  async function fetchImageBatch(batchItems) {
+    return Promise.all(
+      batchItems.map(async (item) => {
+        if (state.cancelRequested) {
+          return { ok: false, cancelled: true, item };
+        }
         try {
           const data = await fetchSingleImage(item);
-          results[current] = { ok: true, item, ...data };
+          return { ok: true, item, dataUrl: data.dataUrl, mimeType: data.mimeType };
         } catch (err) {
-          failedCount += 1;
-          results[current] = { ok: false, item, error: err?.message || 'Lỗi tải ảnh' };
+          return { ok: false, item, error: err?.message || 'Lỗi tải ảnh' };
         }
+      })
+    );
+  }
 
-        completed += 1;
-        const pct = Math.round((completed / total) * 80);
-        setProgress(`Đang tải ${completed}/${total}...`, pct);
-      }
-    }
-
-    const poolSize = Math.min(FETCH_CONCURRENCY, total);
-    await Promise.all(Array.from({ length: poolSize }, () => worker()));
-
-    if (state.cancelRequested) {
-      throw new Error('Đã hủy tác vụ theo yêu cầu.');
-    }
-
-    const validResults = results.filter((r) => r && r.ok);
-    if (validResults.length === 0) {
-      throw new Error('Không tải được ảnh nào. Vui lòng kiểm tra kết nối mạng hoặc tải lại trang.');
-    }
-
-    return { validResults, failedCount };
+  function yieldToEventLoop() {
+    return new Promise((resolve) => setTimeout(resolve, 0));
   }
 
   function loadHtmlImage(dataUrl) {
@@ -321,7 +351,7 @@
     });
   }
 
-  async function convertDataUrlToPngDataUrl(dataUrl) {
+  async function convertDataUrlViaCanvas(dataUrl, targetMime = 'image/png', quality) {
     const img = await loadHtmlImage(dataUrl);
     const canvas = document.createElement('canvas');
     try {
@@ -333,10 +363,17 @@
       if (!ctx) {
         throw new Error('Không khởi tạo được canvas 2D');
       }
+      if (targetMime === 'image/jpeg') {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+      }
       ctx.drawImage(img, 0, 0);
-      const pngDataUrl = canvas.toDataURL('image/png');
+      const outDataUrl =
+        targetMime === 'image/jpeg'
+          ? canvas.toDataURL('image/jpeg', typeof quality === 'number' ? quality : 0.85)
+          : canvas.toDataURL('image/png');
       return {
-        dataUrl: pngDataUrl,
+        dataUrl: outDataUrl,
         width,
         height
       };
@@ -347,9 +384,69 @@
     }
   }
 
+  async function prepareImageForPdf(dataUrl, mimeType, imageFormat) {
+    const normalizedMime = (mimeType || 'image/png').toLowerCase();
+
+    if (imageFormat === 'jpeg') {
+      if (normalizedMime === 'image/jpeg' || normalizedMime === 'image/jpg') {
+        const img = await loadHtmlImage(dataUrl);
+        try {
+          return {
+            dataUrl,
+            pdfFormat: 'JPEG',
+            width: img.naturalWidth,
+            height: img.naturalHeight
+          };
+        } finally {
+          img.src = '';
+        }
+      }
+      const converted = await convertDataUrlViaCanvas(dataUrl, 'image/jpeg', 0.85);
+      return {
+        dataUrl: converted.dataUrl,
+        pdfFormat: 'JPEG',
+        width: converted.width,
+        height: converted.height
+      };
+    }
+
+    if (normalizedMime === 'image/png' || normalizedMime === 'image/jpeg' || normalizedMime === 'image/jpg') {
+      const img = await loadHtmlImage(dataUrl);
+      try {
+        return {
+          dataUrl,
+          pdfFormat: normalizedMime === 'image/png' ? 'PNG' : 'JPEG',
+          width: img.naturalWidth,
+          height: img.naturalHeight
+        };
+      } finally {
+        img.src = '';
+      }
+    }
+
+    const converted = await convertDataUrlViaCanvas(dataUrl, 'image/png');
+    return {
+      dataUrl: converted.dataUrl,
+      pdfFormat: 'PNG',
+      width: converted.width,
+      height: converted.height
+    };
+  }
+
   function extractBase64Payload(dataUrl) {
     const commaIdx = dataUrl.indexOf(',');
     return commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+  }
+
+  function dataUrlToUint8Array(dataUrl) {
+    const base64 = extractBase64Payload(dataUrl);
+    const binary = atob(base64);
+    const len = binary.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
   }
 
   async function triggerDownload(blob, filename) {
@@ -405,6 +502,7 @@
     const rangeRes = getSelectedRange();
     if (!rangeRes.ok || rangeRes.slice.length === 0) return;
     const targetImages = rangeRes.slice;
+    const total = targetImages.length;
 
     state.isBusy = true;
     state.cancelRequested = false;
@@ -412,31 +510,69 @@
     updateButtons();
 
     try {
-      setProgress(`Đang tải 0/${targetImages.length}...`, 2);
-      const { validResults, failedCount } = await fetchAllImagesWithProgress(targetImages);
-
-      setProgress('Đang đóng gói...', 84);
       const zip = new window.JSZip();
-      const padDigits = Math.max(2, String(validResults.length).length);
+      const nextZipFilename = utils.createZipImageNamer(targetImages, 'png');
+      let succeededCount = 0;
+      let failedCount = 0;
+      let processedCount = 0;
 
-      for (let i = 0; i < validResults.length; i += 1) {
+      setProgress(`Đang xử lý 0/${total}...`, 2);
+
+      for (let batchStart = 0; batchStart < total; batchStart += BATCH_SIZE) {
         if (state.cancelRequested) {
           throw new Error('Đã hủy tác vụ theo yêu cầu.');
         }
-        const entry = validResults[i];
-        const fileName = `Cau_${String(i + 1).padStart(padDigits, '0')}.png`;
 
-        let pngBase64;
-        if (entry.mimeType === 'image/png') {
-          pngBase64 = extractBase64Payload(entry.dataUrl);
-        } else {
-          const converted = await convertDataUrlToPngDataUrl(entry.dataUrl);
-          pngBase64 = extractBase64Payload(converted.dataUrl);
+        const batchItems = targetImages.slice(batchStart, batchStart + BATCH_SIZE);
+        const batchResults = await fetchImageBatch(batchItems);
+
+        if (state.cancelRequested) {
+          for (let k = 0; k < batchResults.length; k += 1) {
+            if (batchResults[k]) batchResults[k].dataUrl = null;
+            batchResults[k] = null;
+          }
+          throw new Error('Đã hủy tác vụ theo yêu cầu.');
         }
 
-        zip.file(fileName, pngBase64, { base64: true });
+        for (let j = 0; j < batchResults.length; j += 1) {
+          const entry = batchResults[j];
+          try {
+            if (state.cancelRequested) {
+              throw new Error('Đã hủy tác vụ theo yêu cầu.');
+            }
+            if (!entry || !entry.ok || !entry.dataUrl) {
+              failedCount += 1;
+            } else {
+              const fileName = nextZipFilename(entry.item, batchStart + j + 1);
+              let pngBytes;
+              if (entry.mimeType === 'image/png') {
+                pngBytes = dataUrlToUint8Array(entry.dataUrl);
+              } else {
+                const converted = await convertDataUrlViaCanvas(entry.dataUrl, 'image/png');
+                pngBytes = dataUrlToUint8Array(converted.dataUrl);
+                converted.dataUrl = null;
+              }
+              zip.file(fileName, pngBytes);
+              succeededCount += 1;
+            }
+          } finally {
+            if (entry) entry.dataUrl = null;
+            batchResults[j] = null;
+          }
+
+          processedCount += 1;
+          const pct = 2 + Math.round((processedCount / total) * 82);
+          setProgress(`Đang xử lý ${processedCount}/${total}...`, pct);
+        }
+
+        await yieldToEventLoop();
       }
 
+      if (succeededCount === 0) {
+        throw new Error('Không tải được ảnh nào. Vui lòng kiểm tra kết nối mạng hoặc tải lại trang.');
+      }
+
+      setProgress('Đang nén file ZIP...', 85);
       const zipBlob = await zip.generateAsync(
         {
           type: 'blob',
@@ -445,7 +581,7 @@
         },
         (metadata) => {
           const pct = 85 + Math.round((metadata.percent || 0) * 0.14);
-          setProgress('Đang đóng gói...', pct);
+          setProgress('Đang nén file ZIP...', pct);
         }
       );
 
@@ -455,8 +591,8 @@
       setBadge('Hoàn tất', 'badge-ready');
       const detail =
         failedCount > 0
-          ? `Đã lưu ${outputName} (${validResults.length} ảnh, bỏ qua ${failedCount} ảnh lỗi).`
-          : `Đã lưu ${outputName} (${validResults.length} ảnh).`;
+          ? `Đã lưu ${outputName} (${succeededCount} ảnh, bỏ qua ${failedCount} ảnh lỗi).`
+          : `Đã lưu ${outputName} (${succeededCount} ảnh).`;
       setProgress('Hoàn tất!', 100, 'done', detail);
     } catch (err) {
       setBadge('Lỗi xuất ZIP', 'badge-inactive');
@@ -472,6 +608,11 @@
     const rangeRes = getSelectedRange();
     if (!rangeRes.ok || rangeRes.slice.length === 0) return;
     const targetImages = rangeRes.slice;
+    const total = targetImages.length;
+    const pdfLayout = getPdfLayout();
+    const imageFormat = getImageFormat();
+    const gridConfig = PDF_GRID_CONFIGS[pdfLayout] || null;
+    const slotsPerPage = gridConfig ? gridConfig.cols * gridConfig.rows : 1;
 
     state.isBusy = true;
     state.cancelRequested = false;
@@ -484,86 +625,177 @@
         throw new Error('Không nạp được thư viện jsPDF local.');
       }
 
-      setProgress(`Đang tải 0/${targetImages.length}...`, 2);
-      const { validResults, failedCount } = await fetchAllImagesWithProgress(targetImages);
-
-      setProgress('Đang đóng gói...', 82);
-
       const MARGIN_MM = 4;
-      const TARGET_WIDTH_MM = 210;
+      const TARGET_WIDTH_MM = A4_WIDTH_MM;
       const contentWidth = TARGET_WIDTH_MM - MARGIN_MM * 2;
       let doc = null;
+      let succeededCount = 0;
+      let failedCount = 0;
+      let processedCount = 0;
+      let pageCount = 0;
 
-      for (let i = 0; i < validResults.length; i += 1) {
+      setProgress(`Đang xử lý 0/${total}...`, 2);
+
+      for (let batchStart = 0; batchStart < total; batchStart += BATCH_SIZE) {
         if (state.cancelRequested) {
           throw new Error('Đã hủy tác vụ theo yêu cầu.');
         }
-        const entry = validResults[i];
-        let imgDataUrl = entry.dataUrl;
-        let pdfFormat = 'PNG';
-        let widthPx = 0;
-        let heightPx = 0;
 
-        if (entry.mimeType === 'image/png' || entry.mimeType === 'image/jpeg') {
-          const img = await loadHtmlImage(entry.dataUrl);
-          widthPx = img.naturalWidth;
-          heightPx = img.naturalHeight;
-          img.src = '';
-          pdfFormat = entry.mimeType === 'image/jpeg' ? 'JPEG' : 'PNG';
-        } else {
-          const converted = await convertDataUrlToPngDataUrl(entry.dataUrl);
-          imgDataUrl = converted.dataUrl;
-          widthPx = converted.width;
-          heightPx = converted.height;
-          pdfFormat = 'PNG';
+        const batchItems = targetImages.slice(batchStart, batchStart + BATCH_SIZE);
+        const batchResults = await fetchImageBatch(batchItems);
+
+        if (state.cancelRequested) {
+          for (let k = 0; k < batchResults.length; k += 1) {
+            if (batchResults[k]) batchResults[k].dataUrl = null;
+            batchResults[k] = null;
+          }
+          throw new Error('Đã hủy tác vụ theo yêu cầu.');
         }
 
-        const safeW = Math.max(1, widthPx);
-        const safeH = Math.max(1, heightPx);
-        const contentHeight = contentWidth * (safeH / safeW);
-        const pageWidth = TARGET_WIDTH_MM;
-        const pageHeight = Math.max(20, contentHeight + MARGIN_MM * 2);
-        const orientation = pageWidth >= pageHeight ? 'l' : 'p';
+        for (let j = 0; j < batchResults.length; j += 1) {
+          const entry = batchResults[j];
+          try {
+            if (state.cancelRequested) {
+              throw new Error('Đã hủy tác vụ theo yêu cầu.');
+            }
+            if (!entry || !entry.ok || !entry.dataUrl) {
+              failedCount += 1;
+            } else {
+              const prepared = await prepareImageForPdf(entry.dataUrl, entry.mimeType, imageFormat);
+              const safeW = Math.max(1, prepared.width);
+              const safeH = Math.max(1, prepared.height);
 
-        if (!doc) {
-          doc = new jsPDF({
-            orientation,
-            unit: 'mm',
-            format: [pageWidth, pageHeight],
-            compress: true
-          });
-        } else {
-          doc.addPage([pageWidth, pageHeight], orientation);
+              if (!gridConfig) {
+                const contentHeight = contentWidth * (safeH / safeW);
+                const pageWidth = TARGET_WIDTH_MM;
+                const pageHeight = Math.max(20, contentHeight + MARGIN_MM * 2);
+                const orientation = pageWidth >= pageHeight ? 'l' : 'p';
+
+                if (!doc) {
+                  doc = new jsPDF({
+                    orientation,
+                    unit: 'mm',
+                    format: [pageWidth, pageHeight],
+                    compress: true
+                  });
+                } else {
+                  doc.addPage([pageWidth, pageHeight], orientation);
+                }
+                pageCount += 1;
+
+                doc.addImage(
+                  prepared.dataUrl,
+                  prepared.pdfFormat,
+                  MARGIN_MM,
+                  MARGIN_MM,
+                  contentWidth,
+                  contentHeight,
+                  undefined,
+                  'FAST'
+                );
+              } else {
+                const slotIndex = succeededCount % slotsPerPage;
+                if (slotIndex === 0) {
+                  if (!doc) {
+                    doc = new jsPDF({
+                      orientation: 'p',
+                      unit: 'mm',
+                      format: 'a4',
+                      compress: true
+                    });
+                  } else {
+                    doc.addPage('a4', 'p');
+                  }
+                  pageCount += 1;
+                }
+
+                // Draw subtle dividers only when additional cells on the page are populated
+                if (pdfLayout === '2up-a4' && slotIndex === 1) {
+                  doc.setDrawColor(215, 222, 232);
+                  doc.setLineWidth(0.25);
+                  doc.line(gridConfig.margin, A4_HEIGHT_MM / 2, A4_WIDTH_MM - gridConfig.margin, A4_HEIGHT_MM / 2);
+                } else if (pdfLayout === '4up-a4') {
+                  if (slotIndex === 1) {
+                    doc.setDrawColor(215, 222, 232);
+                    doc.setLineWidth(0.25);
+                    doc.line(A4_WIDTH_MM / 2, gridConfig.margin, A4_WIDTH_MM / 2, A4_HEIGHT_MM - gridConfig.margin);
+                  } else if (slotIndex === 2) {
+                    doc.setDrawColor(215, 222, 232);
+                    doc.setLineWidth(0.25);
+                    doc.line(gridConfig.margin, A4_HEIGHT_MM / 2, A4_WIDTH_MM - gridConfig.margin, A4_HEIGHT_MM / 2);
+                  }
+                }
+
+                const rect = utils.computeGridCellRect({
+                  pageWidth: A4_WIDTH_MM,
+                  pageHeight: A4_HEIGHT_MM,
+                  cols: gridConfig.cols,
+                  rows: gridConfig.rows,
+                  slotIndex,
+                  imgWidth: safeW,
+                  imgHeight: safeH,
+                  margin: gridConfig.margin,
+                  gap: gridConfig.gap,
+                  labelHeight: gridConfig.labelHeight,
+                  padding: gridConfig.padding
+                });
+
+                const qNum =
+                  Number.isInteger(entry.item?.questionNumber) && entry.item.questionNumber > 0
+                    ? entry.item.questionNumber
+                    : entry.item?.index || batchStart + j + 1;
+
+                doc.setFont('helvetica', 'bold');
+                doc.setFontSize(gridConfig.fontSize);
+                doc.setTextColor(100, 116, 139);
+                doc.text(`Câu ${qNum}`, rect.label.x, rect.label.y);
+
+                doc.addImage(
+                  prepared.dataUrl,
+                  prepared.pdfFormat,
+                  rect.image.x,
+                  rect.image.y,
+                  rect.image.width,
+                  rect.image.height,
+                  undefined,
+                  'FAST'
+                );
+              }
+
+              prepared.dataUrl = null;
+              succeededCount += 1;
+            }
+          } finally {
+            if (entry) entry.dataUrl = null;
+            batchResults[j] = null;
+          }
+
+          processedCount += 1;
+          const pct = 2 + Math.round((processedCount / total) * 94);
+          setProgress(`Đang xử lý ${processedCount}/${total}...`, pct);
         }
 
-        doc.addImage(
-          imgDataUrl,
-          pdfFormat,
-          MARGIN_MM,
-          MARGIN_MM,
-          contentWidth,
-          contentHeight,
-          undefined,
-          'FAST'
-        );
-
-        const pct = 82 + Math.round(((i + 1) / validResults.length) * 16);
-        setProgress('Đang đóng gói...', pct);
-
-        if (i % 3 === 2) {
-          await new Promise((resolve) => setTimeout(resolve, 0));
-        }
+        await yieldToEventLoop();
       }
 
+      if (succeededCount === 0 || !doc) {
+        throw new Error('Không tải được ảnh nào. Vui lòng kiểm tra kết nối mạng hoặc tải lại trang.');
+      }
+
+      setProgress('Đang xuất file PDF...', 98);
       const pdfBlob = doc.output('blob');
       const outputName = `${getOutputBaseName()}.pdf`;
       await triggerDownload(pdfBlob, outputName);
 
       setBadge('Hoàn tất', 'badge-ready');
+      const summary =
+        pdfLayout === '1up'
+          ? `${pageCount} trang`
+          : `${succeededCount} câu / ${pageCount} trang A4`;
       const detail =
         failedCount > 0
-          ? `Đã lưu ${outputName} (${validResults.length} trang, bỏ qua ${failedCount} ảnh lỗi).`
-          : `Đã lưu ${outputName} (${validResults.length} trang).`;
+          ? `Đã lưu ${outputName} (${summary}, bỏ qua ${failedCount} ảnh lỗi).`
+          : `Đã lưu ${outputName} (${summary}).`;
       setProgress('Hoàn tất!', 100, 'done', detail);
     } catch (err) {
       setBadge('Lỗi xuất PDF', 'badge-inactive');
@@ -575,11 +807,12 @@
   }
 
   async function init() {
+    loadExportPrefs();
     try {
       const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
       state.tabId = activeTab?.id || null;
       const url = activeTab?.url || '';
-      state.isExamPage = EXAM_URL_REGEX.test(url);
+      state.isExamPage = Boolean(EXAM_URL_REGEX && EXAM_URL_REGEX.test(url));
 
       if (!state.isExamPage || !state.tabId) {
         setBadge('Không khả dụng', 'badge-inactive');
@@ -612,6 +845,8 @@
   });
   els.rangeStartInput?.addEventListener('input', updateButtons);
   els.rangeEndInput?.addEventListener('input', updateButtons);
+  els.pdfLayoutSelect?.addEventListener('change', saveExportPrefs);
+  els.imageFormatSelect?.addEventListener('change', saveExportPrefs);
   els.rescanBtn.addEventListener('click', () => {
     runScan();
   });

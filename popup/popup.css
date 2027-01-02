@@ -424,3 +424,30 @@ body {
 .range-hint.is-error {
   color: #fca5a5;
 }
+
+.select-input {
+  cursor: pointer;
+  color-scheme: dark;
+}
+
+.select-input option {
+  background-color: #0f172a;
+  color: #f8fafc;
+}
+
+.select-input:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.inline-option-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.inline-option-row .select-input {
+  width: 184px;
+  flex-shrink: 0;
+}

@@ -25,7 +25,7 @@
         <div class="notice-title">Chưa đúng trang ảnh đề thi</div>
         <p class="notice-desc">
           Extension chỉ kích hoạt trên URL có dạng:
-          <code>https://www.fuflex.site/exams/*/images*</code>
+          <code>https://(www.)fuflex.site/exams/*/images*</code>
         </p>
       </section>
 
@@ -76,6 +76,21 @@
             </div>
           </div>
           <div id="rangeValidationHint" class="range-hint" role="status" aria-live="polite"></div>
+          <div class="option-field">
+            <label for="pdfLayoutSelect" class="info-label">Bố cục PDF</label>
+            <select id="pdfLayoutSelect" class="text-input select-input">
+              <option value="1up">1 câu / trang (Gốc — tự động chiều cao)</option>
+              <option value="2up-a4">2 câu / trang A4</option>
+              <option value="4up-a4">4 câu / trang A4 (lưới 2×2)</option>
+            </select>
+          </div>
+          <div class="inline-option-row">
+            <label for="imageFormatSelect" class="info-label">Ảnh PDF</label>
+            <select id="imageFormatSelect" class="text-input select-input">
+              <option value="png">PNG gốc</option>
+              <option value="jpeg">JPEG 0.85 nhẹ máy</option>
+            </select>
+          </div>
         </div>
       </section>
 

@@ -1,5 +1,5 @@
 (() => {
-  const EXAM_IMAGES_URL_REGEX = /^https:\/\/www\.fuflex\.site\/exams\/([^/]+)\/images(?:[/?#].*)?$/i;
+  const EXAM_IMAGES_URL_REGEX = /^https:\/\/(?:www\.)?fuflex\.site\/exams\/([^/]+)\/images(?:[/?#].*)?$/i;
 
   function isMatchingExamUrl(url) {
     return typeof url === 'string' && EXAM_IMAGES_URL_REGEX.test(url);
@@ -91,6 +91,90 @@
     };
   }
 
+  function computeQuestionPadDigits(items) {
+    let maxNum = Array.isArray(items) ? items.length : 0;
+    if (Array.isArray(items)) {
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i];
+        const num = Number.isInteger(item?.questionNumber) && item.questionNumber > 0
+          ? item.questionNumber
+          : Number.isInteger(item?.index) && item.index > 0
+            ? item.index
+            : i + 1;
+        if (num > maxNum) maxNum = num;
+      }
+    }
+    return Math.max(2, String(Math.max(1, maxNum)).length);
+  }
+
+  function createZipImageNamer(items, ext = 'png') {
+    const padDigits = computeQuestionPadDigits(items);
+    const usedCounts = new Map();
+    const safeExt = String(ext || 'png').replace(/^\.+/, '').toLowerCase() || 'png';
+
+    return function nextFilename(item, fallbackNumber = 1) {
+      const rawNum = Number.isInteger(item?.questionNumber) && item.questionNumber > 0
+        ? item.questionNumber
+        : Number.isInteger(item?.index) && item.index > 0
+          ? item.index
+          : Math.max(1, parseInt(fallbackNumber, 10) || 1);
+      const padded = String(rawNum).padStart(padDigits, '0');
+      const seen = (usedCounts.get(rawNum) || 0) + 1;
+      usedCounts.set(rawNum, seen);
+      return seen === 1
+        ? `Cau_${padded}.${safeExt}`
+        : `Cau_${padded}_${seen}.${safeExt}`;
+    };
+  }
+
+  function computeGridCellRect({
+    pageWidth = 210,
+    pageHeight = 297,
+    cols = 1,
+    rows = 2,
+    slotIndex = 0,
+    imgWidth = 1,
+    imgHeight = 1,
+    margin = 8,
+    gap = 6,
+    labelHeight = 5,
+    padding = 1.5
+  } = {}) {
+    const safeCols = Math.max(1, Math.floor(cols) || 1);
+    const safeRows = Math.max(1, Math.floor(rows) || 1);
+    const totalSlots = safeCols * safeRows;
+    const normalizedSlot = ((Math.floor(slotIndex) || 0) % totalSlots + totalSlots) % totalSlots;
+    const col = normalizedSlot % safeCols;
+    const row = Math.floor(normalizedSlot / safeCols);
+
+    const cellWidth = Math.max(1, (pageWidth - margin * 2 - gap * (safeCols - 1)) / safeCols);
+    const cellHeight = Math.max(1, (pageHeight - margin * 2 - gap * (safeRows - 1)) / safeRows);
+    const cellX = margin + col * (cellWidth + gap);
+    const cellY = margin + row * (cellHeight + gap);
+
+    const availX = cellX + padding;
+    const availY = cellY + labelHeight + padding;
+    const availWidth = Math.max(1, cellWidth - padding * 2);
+    const availHeight = Math.max(1, cellHeight - labelHeight - padding * 2);
+
+    const safeImgW = Math.max(1, Number(imgWidth) || 1);
+    const safeImgH = Math.max(1, Number(imgHeight) || 1);
+    const scale = Math.min(availWidth / safeImgW, availHeight / safeImgH);
+    const drawWidth = safeImgW * scale;
+    const drawHeight = safeImgH * scale;
+
+    const drawX = availX + (availWidth - drawWidth) / 2;
+    const drawY = availY + (availHeight - drawHeight) / 2;
+
+    return {
+      col,
+      row,
+      cell: { x: cellX, y: cellY, width: cellWidth, height: cellHeight },
+      label: { x: cellX + padding, y: cellY + labelHeight * 0.72 },
+      image: { x: drawX, y: drawY, width: drawWidth, height: drawHeight }
+    };
+  }
+
   const api = {
     EXAM_IMAGES_URL_REGEX,
     isMatchingExamUrl,
@@ -98,7 +182,10 @@
     sanitizeFilename,
     detectMimeType,
     sortQuestionItems,
-    sliceQuestionRange
+    sliceQuestionRange,
+    computeQuestionPadDigits,
+    createZipImageNamer,
+    computeGridCellRect
   };
 
   globalThis.__fuflexUtils = api;

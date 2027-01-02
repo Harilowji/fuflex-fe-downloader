@@ -4,12 +4,13 @@
   }
   window.__fuflexFeDownloaderLoaded = true;
 
-  const EXAM_URL_REGEX = /^https:\/\/www\.fuflex\.site\/exams\/([^/]+)\/images(?:[/?#].*)?$/i;
+  const utils = globalThis.__fuflexUtils || {};
+  const EXAM_URL_REGEX =
+    utils.EXAM_IMAGES_URL_REGEX || /^https:\/\/(?:www\.)?fuflex\.site\/exams\/([^/]+)\/images(?:[/?#].*)?$/i;
   const QUESTION_IMG_SELECTOR = 'img[alt^="Câu hỏi"]';
+  const FALLBACK_ALT_REGEX = /(?:câu(?:\s*hỏi)?|cau(?:\s*hoi)?|question)/i;
 
   let activeScanToken = 0;
-
-  const utils = globalThis.__fuflexUtils || {};
 
   function isExamImagesPage() {
     return EXAM_URL_REGEX.test(window.location.href);
@@ -113,8 +114,37 @@
     return sanitizeFilename(docTitle || 'FUFLEX_Exam');
   }
 
+  function queryQuestionImageNodes() {
+    const primary = Array.from(document.querySelectorAll(QUESTION_IMG_SELECTOR));
+    if (primary.length > 0) {
+      return primary;
+    }
+
+    const containers = [
+      document.querySelector('main'),
+      document.querySelector('[role="main"]'),
+      document.querySelector('article'),
+      document.body
+    ].filter(Boolean);
+
+    const seenRoots = new Set();
+    for (const root of containers) {
+      if (seenRoots.has(root)) continue;
+      seenRoots.add(root);
+      const matched = Array.from(root.querySelectorAll('img[alt]')).filter((img) => {
+        if (img.closest('header, nav, footer')) return false;
+        const alt = (img.getAttribute('alt') || '').trim();
+        return Boolean(alt) && FALLBACK_ALT_REGEX.test(alt);
+      });
+      if (matched.length > 0) {
+        return matched;
+      }
+    }
+    return [];
+  }
+
   function getQuestionImages() {
-    const nodes = Array.from(document.querySelectorAll(QUESTION_IMG_SELECTOR));
+    const nodes = queryQuestionImageNodes();
     const items = nodes.map((img, domIndex) => {
       const alt = (img.getAttribute('alt') || '').trim();
       const numMatch = alt.match(/(\d+)/);
@@ -222,7 +252,7 @@
   }
 
   async function ensureVerticalScrollMode() {
-    const initialCount = document.querySelectorAll(QUESTION_IMG_SELECTOR).length;
+    const initialCount = queryQuestionImageNodes().length;
     const control = findVerticalScrollControl();
 
     if (!control) {
@@ -263,7 +293,7 @@
   }
 
   function getScrollContainer() {
-    const firstImg = document.querySelector(QUESTION_IMG_SELECTOR);
+    const firstImg = queryQuestionImageNodes()[0] || null;
     if (firstImg) {
       let parent = firstImg.parentElement;
       while (parent && parent !== document.body && parent !== document.documentElement) {
@@ -393,7 +423,7 @@
       return {
         ok: false,
         isExamPage: false,
-        error: 'Trang hiện tại không khớp https://www.fuflex.site/exams/*/images*'
+        error: 'Trang hiện tại không khớp https://(www.)fuflex.site/exams/*/images*'
       };
     }
 
@@ -413,9 +443,9 @@
     }
 
     // Chờ DOM render ảnh đầu tiên nếu vừa chuyển từ chế độ khác sang Cuộn dọc
-    if (!document.querySelector(QUESTION_IMG_SELECTOR)) {
+    if (queryQuestionImageNodes().length === 0) {
       const waitEnd = Date.now() + 1500;
-      while (Date.now() < waitEnd && !document.querySelector(QUESTION_IMG_SELECTOR)) {
+      while (Date.now() < waitEnd && queryQuestionImageNodes().length === 0) {
         if (scanToken !== activeScanToken) {
           return { ok: false, cancelled: true };
         }
@@ -448,7 +478,7 @@
       scrollContainerTo(container, currentTop, 'smooth');
 
       // Ép các ảnh đã xuất hiện tải ngay
-      const allImgs = document.querySelectorAll(QUESTION_IMG_SELECTOR);
+      const allImgs = queryQuestionImageNodes();
       for (const img of allImgs) {
         if (img.loading === 'lazy') {
           img.loading = 'eager';
